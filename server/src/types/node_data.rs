@@ -5,7 +5,7 @@ use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    order_book::{Coin, Oid},
+    order_book::{Coin, Oid, types::Side},
     types::{Fill, L4Order, OrderDiff},
 };
 
@@ -15,6 +15,14 @@ pub(crate) struct NodeDataOrderDiff {
     oid: u64,
     px: String,
     coin: String,
+    // ARRAKIS PATCH: `side` ("A"/"B") is present in the raw node event but was
+    // dropped by this struct (serde ignores undeclared fields), so the bookDiffs /
+    // l4Book WS output omitted it. Retained here so mm-bot's NodeProvider gets
+    // side-resolved diffs directly (matching 0xArchive's L4DiffEvent) instead of
+    // re-deriving side via order_status<->diff correlation. Option + serde(default)
+    // so a (never-observed) side-less event can never regress parsing.
+    #[serde(default)]
+    pub(crate) side: Option<Side>,
     pub(crate) raw_book_diff: OrderDiff,
 }
 
