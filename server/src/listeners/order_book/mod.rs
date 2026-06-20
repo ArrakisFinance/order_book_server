@@ -756,12 +756,19 @@ impl OrderBookListener {
                 }
                 EventBatch::Fills(batch) => {
                     EVENTS_PROCESSED_TOTAL.with_label_values(&["fills"]).inc();
-                    // Broadcast fills grouped per coin (move-only - the batch is
-                    // never applied to the book, so no event is cloned).
+                    // Two broadcasts off one fills batch (the batch is never applied
+                    // to the book): `UserFills` carries the raw per-fill records
+                    // (each tagged with its user) for `userFills` subscribers to
+                    // filter by user — cloned out before pairing consumes the batch;
+                    // `Fills` carries the paired, anonymized public `trades`.
                     if self.internal_message_tx.as_ref().is_some_and(|tx| tx.receiver_count() > 0) {
+                        let fills = Arc::new(batch.events_ref().to_vec());
                         let trades_by_coin = self.trade_pairer.group(batch);
-                        if !trades_by_coin.is_empty() {
-                            if let Some(tx) = &self.internal_message_tx {
+                        if let Some(tx) = &self.internal_message_tx {
+                            if !fills.is_empty() {
+                                drop(tx.send(Arc::new(InternalMessage::UserFills { fills })));
+                            }
+                            if !trades_by_coin.is_empty() {
                                 drop(tx.send(Arc::new(InternalMessage::Fills { trades_by_coin })));
                             }
                         }
@@ -1025,6 +1032,12 @@ pub(crate) enum InternalMessage {
         time: u64,
         height: u64,
         statuses_by_coin: HashMap<String, CoinStatuses>,
+    },
+    /// Raw per-fill records (each tagged with its user) broadcast once and
+    /// Arc-shared; `userFills` subscribers filter by user. Distinct from
+    /// `Fills`, which carries the paired, anonymized public `trades`.
+    UserFills {
+        fills: Arc<Vec<NodeDataFill>>,
     },
 }
 

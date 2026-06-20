@@ -1,6 +1,6 @@
 use crate::metrics::WS_SUBSCRIPTIONS_ACTIVE;
 use crate::types::node_data::{NodeDataOrderDiff, NodeDataOrderStatus};
-use crate::types::{Bbo, L2Book, L4Book, Trade};
+use crate::types::{Bbo, Fill, L2Book, L4Book, Trade};
 use alloy::primitives::Address;
 use log::debug;
 use serde::{Deserialize, Serialize};
@@ -40,6 +40,8 @@ pub(crate) enum Subscription {
     OrderUpdates { user: String },
     #[serde(rename_all = "camelCase")]
     BookDiffs { coin: String },
+    #[serde(rename_all = "camelCase")]
+    UserFills { user: String },
 }
 
 impl Subscription {
@@ -85,7 +87,7 @@ impl Subscription {
                 debug!("Valid subscription");
                 true
             }
-            Self::OrderUpdates { user } => {
+            Self::OrderUpdates { user } | Self::UserFills { user } => {
                 // Validate the user address format (must be valid hex address)
                 if user.len() != 42 || !user.starts_with("0x") {
                     debug!("Invalid subscription: user address must be 42 characters starting with 0x");
@@ -111,6 +113,7 @@ impl Subscription {
             Self::Trades { .. } => "trades",
             Self::OrderUpdates { .. } => "orderUpdates",
             Self::BookDiffs { .. } => "bookDiffs",
+            Self::UserFills { .. } => "userFills",
         }
     }
 }
@@ -131,6 +134,19 @@ impl OrderUpdate {
     }
 }
 
+/// `userFills` payload for one user — matches Hyperliquid's public `userFills`
+/// WS shape (`{user, fills, isSnapshot}`) so a consumer can parse the
+/// self-hosted-node feed and the public feed with one code path. obs streams
+/// only newly-observed fills (no historical backfill), so `isSnapshot` is
+/// always false.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UserFillsData {
+    pub user: Address,
+    pub fills: Vec<Fill>,
+    pub is_snapshot: bool,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "channel", content = "data")]
 #[serde(rename_all = "camelCase")]
@@ -142,6 +158,7 @@ pub(crate) enum ServerResponse {
     Bbo(Bbo),
     BookDiffs(std::sync::Arc<Vec<NodeDataOrderDiff>>),
     OrderUpdates(Vec<OrderUpdate>),
+    UserFills(UserFillsData),
     Pong,
     Error(String),
 }
@@ -408,6 +425,33 @@ mod test {
         assert!(!sub.validate(&universe()));
     }
 
+    #[test]
+    fn test_user_fills_subscription_deserialization() {
+        let message = r#"{ "method": "subscribe", "subscription":{ "type": "userFills", "user": "0xABc1234567890abcDEF1234567890AbCdEf12345" }}"#;
+        let msg: ClientMessage = serde_json::from_str(message).unwrap();
+        assert!(matches!(msg, ClientMessage::Subscribe { subscription: Subscription::UserFills { .. } }));
+    }
+
+    #[test]
+    fn test_validate_user_fills_address() {
+        assert!(Subscription::UserFills { user: "0xABcDEF1234567890abcdef1234567890AbCdEf12".to_string() }.validate(&universe()));
+        assert!(!Subscription::UserFills { user: "0xABC".to_string() }.validate(&universe()));
+    }
+
+    #[test]
+    fn test_user_fills_server_response_serialization() {
+        // Wire shape must match Hyperliquid's public userFills:
+        // {"channel":"userFills","data":{"user":..,"fills":[..],"isSnapshot":..}}.
+        let resp = ServerResponse::UserFills(super::UserFillsData {
+            user: alloy::primitives::Address::ZERO,
+            fills: vec![],
+            is_snapshot: false,
+        });
+        let json = serde_json::to_string(&resp).unwrap();
+        assert!(json.contains(r#""channel":"userFills""#));
+        assert!(json.contains(r#""isSnapshot":false"#));
+    }
+
     // ==================== type_label Tests ====================
 
     #[test]
@@ -418,6 +462,7 @@ mod test {
         assert_eq!(Subscription::Trades { coin: "".to_string() }.type_label(), "trades");
         assert_eq!(Subscription::OrderUpdates { user: "".to_string() }.type_label(), "orderUpdates");
         assert_eq!(Subscription::BookDiffs { coin: "".to_string() }.type_label(), "bookDiffs");
+        assert_eq!(Subscription::UserFills { user: "".to_string() }.type_label(), "userFills");
     }
 
     // ==================== SubscriptionManager Tests ====================

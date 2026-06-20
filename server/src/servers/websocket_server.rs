@@ -10,9 +10,12 @@ use crate::{
     order_book::{Coin, Snapshot},
     prelude::*,
     types::{
-        Bbo, L2Book, L4Book, L4BookUpdates, L4Order,
+        Bbo, Fill, L2Book, L4Book, L4BookUpdates, L4Order,
         inner::InnerLevel,
-        subscription::{ClientMessage, DEFAULT_LEVELS, OrderUpdate, ServerResponse, Subscription, SubscriptionManager},
+        node_data::NodeDataFill,
+        subscription::{
+            ClientMessage, DEFAULT_LEVELS, OrderUpdate, ServerResponse, Subscription, SubscriptionManager, UserFillsData,
+        },
     },
 };
 use axum::{Router, routing::get};
@@ -430,6 +433,16 @@ async fn handle_socket(
                                             alive &= send_ws_order_updates(&mut socket, user, *time, *height, statuses_by_coin, &mut user_addrs).await;
                                         }
                                         _ => {}
+                                    }
+                                }
+                            },
+                            InternalMessage::UserFills{ fills } => {
+                                // Raw per-fill records, Arc-shared; each userFills
+                                // subscriber filters them by its own user address.
+                                for sub in manager.subscriptions() {
+                                    if !alive { break; }
+                                    if let Subscription::UserFills { user } = sub {
+                                        alive &= send_ws_user_fills(&mut socket, user, fills, &mut user_addrs).await;
                                     }
                                 }
                             },
@@ -891,6 +904,42 @@ async fn send_ws_order_updates(
 
     if !user_updates.is_empty() {
         return send_socket_message(socket, ServerResponse::OrderUpdates(user_updates)).await;
+    }
+    true
+}
+
+/// Filter a fills batch to one user's fills and send them on the `userFills`
+/// channel. Mirrors [`send_ws_order_updates`]: the address is parsed once and
+/// cached, and the payload is serialized per connection (it differs per user, so
+/// there is no shared frame). Matches Hyperliquid's public `userFills` shape
+/// (`{user, fills, isSnapshot}`); `isSnapshot` is always false (stream-only).
+async fn send_ws_user_fills(
+    socket: &mut WebSocket,
+    user: &str,
+    fills: &[NodeDataFill],
+    user_addrs: &mut HashMap<String, alloy::primitives::Address>,
+) -> bool {
+    let user_addr = match user_addrs.get(user) {
+        Some(addr) => *addr,
+        None => match user.parse::<alloy::primitives::Address>() {
+            Ok(addr) => {
+                user_addrs.insert(user.to_string(), addr);
+                addr
+            }
+            // invalid address; validation prevents this at subscribe time
+            Err(_) => return true,
+        },
+    };
+
+    let user_fills: Vec<Fill> = fills.iter().filter(|f| f.0 == user_addr).map(|f| f.1.clone()).collect();
+
+    if !user_fills.is_empty() {
+        BROADCASTS_TOTAL.with_label_values(&["userFills"]).inc();
+        return send_socket_message(
+            socket,
+            ServerResponse::UserFills(UserFillsData { user: user_addr, fills: user_fills, is_snapshot: false }),
+        )
+        .await;
     }
     true
 }
