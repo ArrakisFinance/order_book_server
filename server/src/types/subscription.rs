@@ -440,16 +440,45 @@ mod test {
 
     #[test]
     fn test_user_fills_server_response_serialization() {
-        // Wire shape must match Hyperliquid's public userFills:
-        // {"channel":"userFills","data":{"user":..,"fills":[..],"isSnapshot":..}}.
+        // The full payload (envelope + each Fill) must match Hyperliquid's public
+        // userFills so a consumer parses the node feed and the public feed with one
+        // code path: {"channel":"userFills","data":{"user":..,"fills":[..],"isSnapshot":..}}.
+        let fill = crate::types::Fill {
+            coin: "xyz:TSLA".to_string(),
+            px: "399.84".to_string(),
+            sz: "1.0".to_string(),
+            side: crate::order_book::types::Side::Bid,
+            time: 1_700_000_000_000,
+            start_position: "0.0".to_string(),
+            dir: "Open Long".to_string(),
+            closed_pnl: "0.0".to_string(),
+            hash: "0xabc".to_string(),
+            oid: 42,
+            crossed: false,
+            fee: "0.01".to_string(),
+            tid: 7,
+            cloid: None,
+            fee_token: "USDC".to_string(),
+            twap_id: None,
+            liquidation: None,
+        };
         let resp = ServerResponse::UserFills(super::UserFillsData {
             user: alloy::primitives::Address::ZERO,
-            fills: vec![],
+            fills: vec![fill],
             is_snapshot: false,
         });
         let json = serde_json::to_string(&resp).unwrap();
         assert!(json.contains(r#""channel":"userFills""#));
         assert!(json.contains(r#""isSnapshot":false"#));
+        // Each Fill must match HL's public userFills fill object:
+        assert!(json.contains(r#""side":"B""#), "Side::Bid must serialize to \"B\": {json}");
+        assert!(json.contains(r#""startPosition":"0.0""#), "camelCase keys: {json}");
+        assert!(json.contains(r#""closedPnl":"0.0""#));
+        assert!(json.contains(r#""feeToken":"USDC""#));
+        // Absent optionals are omitted (not null), as HL does:
+        assert!(!json.contains("liquidation"), "None optionals must be omitted: {json}");
+        assert!(!json.contains("cloid"));
+        assert!(!json.contains("twapId"));
     }
 
     // ==================== type_label Tests ====================
