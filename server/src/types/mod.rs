@@ -195,11 +195,12 @@ pub(crate) struct Fill {
     pub crossed: bool,
     pub fee: String,
     pub tid: u64,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloid: Option<String>,
     pub fee_token: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub twap_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub liquidation: Option<Liquidation>,
 }
 
